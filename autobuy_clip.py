@@ -19,13 +19,13 @@
 import datetime
 
 
-STRAT_VERSION = '2026-11-30c'
+STRAT_VERSION = '2026-11-30d'
 MAGIC     = 'QMTCLIP1'
 WIN_START = '092632'
 WIN_END   = '093130'
 STOP_START = '093500'          # only sell after this time
 STOP_END   = '145600'          # stop checking after this time
-STOP_EVERY = 300.0            # check every 5 minutes
+STOP_EVERY = 60.0             # check every minute
 MAX_HOLD  = 40             # max positions to accumulate
 AMOUNT    = 10000
 FIXED_VOL = 0
@@ -518,20 +518,27 @@ def _last_prices(ctx, codes):
 
 
 def _x30_map(ctx, codes):
-    """code -> X30 of the last COMPLETED daily bar (today's bar excluded)"""
-    out = {}
-    bars = _load_bars(ctx, codes, 80, min_bars=30)
-    for c, b in bars.items():
-        closes = b[0]
-        n = len(closes)
-        if n < 30:
-            continue
-        mas = [_ma(closes, k) for k in (5, 10, 15, 20, 25, 30)]
-        i = n - 1
-        if any(m[i] is None for m in mas):
-            continue
-        out[c] = sum(m[i] for m in mas) / 6.0
-    return out
+    """code -> X30 of the last COMPLETED daily bar (cached per trading day)"""
+    today = _now().strftime('%Y%m%d')
+    if A.x30_date != today:
+        A.x30_date = today
+        A.x30 = {}
+    need = [c for c in codes if c not in A.x30]
+    if need:
+        bars = _load_bars(ctx, need, 80, min_bars=30)
+        for c, b in bars.items():
+            closes = b[0]
+            n = len(closes)
+            if n < 30:
+                continue
+            mas = [_ma(closes, k) for k in (5, 10, 15, 20, 25, 30)]
+            i = n - 1
+            if any(m[i] is None for m in mas):
+                continue
+            A.x30[c] = sum(m[i] for m in mas) / 6.0
+        if True:
+            _log('x30 cache: %d codes, new %d' % (len(A.x30), len(need)))
+    return {c: A.x30[c] for c in codes if c in A.x30}
 
 
 def _stop_check(ctx, verbose=False):
@@ -684,6 +691,8 @@ def init(C):
     A.sold_date = ''
     A.last_stop = 0.0
     A.stop_n = 0
+    A.x30 = {}
+    A.x30_date = ''
     A.last_sell_try = 0.0
     A.weekend_note = ''
     A.acct = ACC_BT
