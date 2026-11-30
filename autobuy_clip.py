@@ -19,12 +19,14 @@
 import datetime
 
 
-STRAT_VERSION = '2026-11-27h'
+STRAT_VERSION = '2026-11-30b'
 MAGIC     = 'QMTCLIP1'
 WIN_START = '092632'
 WIN_END   = '093130'
-SELL_START = '145000'
-SELL_END   = '145630'
+STOP_START = '093500'          # only sell after this time
+STOP_END   = '145600'          # stop checking after this time
+STOP_EVERY = 300.0            # check every 5 minutes
+MAX_HOLD  = 40             # max positions to accumulate
 AMOUNT    = 10000
 FIXED_VOL = 0
 GAP_MAX   = 0.05           # buy limit = prev_close*(1+GAP_MAX), capped by up-limit
@@ -38,7 +40,7 @@ ACC_BT    = 'testS'
 BIG_REPEAT = 2000000
 HB_EVERY  = 60
 RETRY_EVERY = 2.0
-SELL_EVERY  = 15.0          # retry interval inside the sell window
+
 T1_FIRST  = True           # True: sort T1 (limit-up -> pullback -> breakout) to the front, rest still bought
 SCAN_COUNT = 200          # daily bars used by the T1 scanner
 
@@ -424,6 +426,9 @@ def _buy(ctx, token, codes, verbose=True):
                  % (len(t1s), ','.join(t1s[:6]) or '-', len(codes), MAX_BUY))
 
     held = _held_codes()
+    if MAX_HOLD > 0 and len(held) >= MAX_HOLD:
+        _log('hold limit reached: %d >= %d, skip buying' % (len(held), MAX_HOLD))
+        return 0, True, 'max_hold'
     plan = []
     for code in codes:
         if code in held:
@@ -487,6 +492,92 @@ def _buy(ctx, token, codes, verbose=True):
 
 # ----------------------------------------------------------------- sell
 
+def _last_prices(ctx, codes):
+    """batch current price via 1m bar; fallback to daily/1m per code"""
+    out = {}
+    if not codes:
+        return out
+    try:
+        d = ctx.get_market_data_ex(['close'], list(codes), period='1m', count=1)
+        if isinstance(d, dict):
+            for c, df in d.items():
+                try:
+                    if df is not None and len(df) > 0:
+                        out[c] = float(df['close'].iloc[-1])
+                except Exception:
+                    pass
+    except Exception as e:
+        _log('1m price failed: %s' % e)
+    for c in codes:
+        if c in out and out[c] > 0:
+            continue
+        p, _v = _bar_price(ctx, c, False)
+        if p > 0:
+            out[c] = p
+    return out
+
+
+def _x30_map(ctx, codes):
+    """code -> X30 of the last COMPLETED daily bar (today's bar excluded)"""
+    out = {}
+    bars = _load_bars(ctx, codes, 80, min_bars=30)
+    for c, b in bars.items():
+        closes = b[0]
+        n = len(closes)
+        if n < 30:
+            continue
+        mas = [_ma(closes, k) for k in (5, 10, 15, 20, 25, 30)]
+        i = n - 1
+        if any(m[i] is None for m in mas):
+            continue
+        out[c] = sum(m[i] for m in mas) / 6.0
+    return out
+
+
+def _stop_check(ctx, verbose=False):
+    pos = [p for p in _positions() if p[1] > 0]
+    if not pos:
+        return 0
+    codes = [p[0] for p in pos]
+    px = _last_prices(ctx, codes)
+    x30 = _x30_map(ctx, codes)
+    n = 0
+    for code, avail, vol in pos:
+        price = px.get(code) or 0.0
+        line = x30.get(code) or 0.0
+        if price <= 0 or line <= 0:
+            if verbose:
+                _log('stop %s: price=%.2f x30=%.2f (missing data, hold)' % (code, price, line))
+            continue
+        gap = (price / line - 1.0) * 100.0
+        if price < line:
+            prev = _prev_close(ctx, code)
+            if prev <= 0:
+                prev = line
+            down = _limit_down(code, prev)
+            msg = 'stop sell %s %d@%.2f (px %.2f < x30 %.2f, %.2f%%)' % (
+                code, avail, down, price, line, gap)
+            if DRY_SELL:
+                _log('[DRY] would %s' % msg)
+                n += 1
+                continue
+            try:
+                passorder(24, 1101, A.acct, code, 11, down, avail, TAG_SELL, 1, msg, ctx)
+                _log('ORDER SELL %s' % msg)
+                n += 1
+            except TypeError:
+                passorder(24, 1101, A.acct, code, 11, down, avail, ctx)
+                _log('ORDER SELL %s (legacy)' % msg)
+                n += 1
+            except Exception as e:
+                _log('ORDER SELL FAILED %s: %s' % (code, e))
+        elif verbose:
+            _log('hold %s: px %.2f >= x30 %.2f (%+.2f%%)' % (code, price, line, gap))
+    if n:
+        _log('stop check: %d sells submitted' % n)
+        _snap('after-stop')
+    return n
+
 def _sell(ctx):
     pos = [p for p in _positions() if p[1] > 0]
     if not pos:
@@ -529,21 +620,15 @@ def _tick(ctx):
             A.hb_n += 1
             _log('[HB #%d] %s (tok=%s sold=%s)'
                  % (A.hb_n, 'buy-window' if (WIN_START <= hm <= WIN_END) else
-                    ('sell-window' if (SELL_START <= hm <= SELL_END) else 'idle'),
-                    A.token or '-', A.sold_date or '-'))
+                    ('stop-window' if (STOP_START <= hm <= STOP_END) else 'idle'),
+                    A.token or '-', A.stop_n))
 
-        # ---- afternoon: sell all sellable positions; retry while shares stay unlocked
-        if SELL_START <= hm <= SELL_END and A.sold_date != now.strftime('%Y%m%d'):
-            if now.timestamp() - A.last_sell_try >= SELL_EVERY:
-                A.last_sell_try = now.timestamp()
-                avail = sum(p[1] for p in _positions())
-                if avail <= 0:
-                    A.sold_date = now.strftime('%Y%m%d')
-                    _log('sell: nothing sellable, day closed')
-                else:
-                    n = _sell(ctx)
-                    _log('sell pass: submitted=%d, avail_before=%d' % (n, avail))
-                    _snap('after-sell')
+        # ---- stop check: sell only when price breaks below X30 (tun-jin line)
+        if STOP_START <= hm <= STOP_END:
+            if now.timestamp() - A.last_stop >= STOP_EVERY:
+                A.last_stop = now.timestamp()
+                _stop_check(ctx, verbose=(A.stop_n == 0))
+                A.stop_n += 1
 
         # ---- morning: buy from clipboard
         if A.token:
@@ -597,6 +682,8 @@ def init(C):
     A.last_try = 0.0
     A.tries = 0
     A.sold_date = ''
+    A.last_stop = 0.0
+    A.stop_n = 0
     A.last_sell_try = 0.0
     A.weekend_note = ''
     A.acct = ACC_BT
@@ -604,9 +691,9 @@ def init(C):
         A.acct = account
     except Exception:
         pass
-    _log('init v%s | buy %s-%s | sell %s-%s | per-stock %.0f | max %d | t1_first=%s | gap %.1f%% | dry_buy=%s dry_sell=%s | acct=%s'
-         % (STRAT_VERSION, WIN_START, WIN_END, SELL_START, SELL_END,
-            AMOUNT, MAX_BUY, T1_FIRST, GAP_MAX * 100.0, DRY_RUN, DRY_SELL, A.acct))
+    _log('init v%s | buy %s-%s | stop %s-%s/%ds | per-stock %.0f | max %d hold %d | t1_first=%s | gap %.1f%% | dry_buy=%s dry_sell=%s | acct=%s'
+         % (STRAT_VERSION, WIN_START, WIN_END, STOP_START, STOP_END, int(STOP_EVERY),
+            AMOUNT, MAX_BUY, MAX_HOLD, T1_FIRST, GAP_MAX * 100.0, DRY_RUN, DRY_SELL, A.acct))
     try:
         pos = _positions()
         _log('positions now: %d (%s)' % (len(pos), ','.join(p[0] for p in pos[:5])))
