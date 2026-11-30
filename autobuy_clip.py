@@ -19,7 +19,7 @@
 import datetime
 
 
-STRAT_VERSION = '2026-11-30b'
+STRAT_VERSION = '2026-11-30c'
 MAGIC     = 'QMTCLIP1'
 WIN_START = '092632'
 WIN_END   = '093130'
@@ -624,7 +624,7 @@ def _tick(ctx):
                     A.token or '-', A.stop_n))
 
         # ---- stop check: sell only when price breaks below X30 (tun-jin line)
-        if STOP_START <= hm <= STOP_END:
+        if now.weekday() < 5 and STOP_START <= hm <= STOP_END:
             if now.timestamp() - A.last_stop >= STOP_EVERY:
                 A.last_stop = now.timestamp()
                 _stop_check(ctx, verbose=(A.stop_n == 0))
