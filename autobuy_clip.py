@@ -19,7 +19,7 @@
 import datetime
 
 
-STRAT_VERSION = '2026-11-30d'
+STRAT_VERSION = '2026-12-07a'
 MAGIC     = 'QMTCLIP1'
 WIN_START = '092632'
 WIN_END   = '093130'
@@ -542,6 +542,10 @@ def _x30_map(ctx, codes):
 
 
 def _stop_check(ctx, verbose=False):
+    today = _now().strftime('%Y%m%d')
+    if A.sold_date_tag != today:
+        A.sold_date_tag = today
+        A.sold_today = set()
     pos = [p for p in _positions() if p[1] > 0]
     if not pos:
         return 0
@@ -550,6 +554,8 @@ def _stop_check(ctx, verbose=False):
     x30 = _x30_map(ctx, codes)
     n = 0
     for code, avail, vol in pos:
+        if code in A.sold_today:
+            continue
         price = px.get(code) or 0.0
         line = x30.get(code) or 0.0
         if price <= 0 or line <= 0:
@@ -568,6 +574,7 @@ def _stop_check(ctx, verbose=False):
                 _log('[DRY] would %s' % msg)
                 n += 1
                 continue
+            A.sold_today.add(code)
             try:
                 passorder(24, 1101, A.acct, code, 11, down, avail, TAG_SELL, 1, msg, ctx)
                 _log('ORDER SELL %s' % msg)
@@ -693,6 +700,8 @@ def init(C):
     A.stop_n = 0
     A.x30 = {}
     A.x30_date = ''
+    A.sold_today = set()
+    A.sold_date_tag = ''
     A.last_sell_try = 0.0
     A.weekend_note = ''
     A.acct = ACC_BT

@@ -50,7 +50,7 @@
  "XtClient_datasource_20261124.log": 3492271,
  "XtClient_datasource_20261125.log": 10470234,
  "XtClient_datasource_20261126.log": 11086226,
- "XtUpdate.log": 96170,
+ "XtUpdate.log": 97750,
  "XtClient_20261127.log": 11127642,
  "XtClient_FormulaOutput_20261127.log": 197744,
  "XtClient_Formula_20261127.log": 12582860,
@@ -99,8 +99,14 @@
  "XtClient_Formula_20261205.log": 1073,
  "XtClient_PerformanceFile_20261205.log": 51085,
  "XtClient_datasource_20261205.log": 3129,
- "XtClient_20261206.log": 359246,
+ "XtClient_20261206.log": 360878,
  "XtClient_Formula_20261206.log": 2146,
  "XtClient_PerformanceFile_20261206.log": 285475,
- "XtClient_datasource_20261206.log": 17055
+ "XtClient_datasource_20261206.log": 17055,
+ "XtClient_20261207.log": 439748,
+ "XtClient_FormulaOutput_20261207.log": 1935,
+ "XtClient_Formula_20261207.log": 49155,
+ "XtClient_Message_20261207.log": 378,
+ "XtClient_PerformanceFile_20261207.log": 6154,
+ "XtClient_datasource_20261207.log": 167520
 }
